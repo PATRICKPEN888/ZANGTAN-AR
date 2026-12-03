@@ -1,0 +1,12 @@
+{
+  "name": "藏毯 · 宝瓶团花 AR 体验",
+  "short_name": "藏毯AR",
+  "description": "宝瓶团花藏毯 WebAR 三层沉浸式体验",
+  "display": "standalone",
+  "display_override": ["standalone", "fullscreen"],
+  "orientation": "portrait",
+  "background_color": "#0a0806",
+  "theme_color": "#0a0806",
+  "start_url": ".",
+  "icons": [{ "src": "./icon-rug.png", "sizes": "512x512", "type": "image/png", "purpose": "any" }]
+}

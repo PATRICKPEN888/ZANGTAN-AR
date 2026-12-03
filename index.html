@@ -1,0 +1,1779 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+<!-- PWA：从主屏打开即全屏，不显示浏览器地址栏 -->
+<meta name="apple-mobile-web-app-capable" content="yes" />
+<meta name="mobile-web-app-capable" content="yes" />
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+<meta name="apple-mobile-web-app-title" content="藏毯AR" />
+<link rel="apple-touch-icon" href="./icon-rug.png" />
+<link rel="icon" type="image/png" href="./icon-rug.png" />
+<!-- V7：manifest 改为脚本动态注入并带上 sharecode。
+     平台的分享网关会对「未带 sharecode 的子资源」一律返回 403，
+     而静态 <link rel="manifest"> 无法附带查询串 → manifest 加载失败。
+     动态注入可把当前 URL 的 sharecode 透传给 manifest，
+     使「添加到主屏幕」正常可用。 -->
+<meta http-equiv="Cache-Control" content="no-store, no-cache, must-revalidate" />
+<meta http-equiv="Pragma" content="no-cache" />
+<meta http-equiv="Expires" content="0" />
+<title>藏毯 · 可"活"起来的宝瓶团花</title>
+<script>
+  (function () {
+    try {
+      var href = "./manifest.webmanifest";
+      var q = location.search || "";
+      if (q) href += q;               /* 透传 sharecode 等参数 */
+      var l = document.createElement("link");
+      l.rel = "manifest";
+      l.href = href;
+      document.head.appendChild(l);
+    } catch (e) {}
+  })();
+</script>
+<!-- ⚠ 全部本地自托管：cdn.jsdelivr.net 在部分网络下直连失败（返回 000），
+     而 aframe.io 也要 7 秒以上 —— 任一库加载失败都会导致 AR 完全不出现。
+     现在这两个库与页面同源，首屏即可用，不依赖任何外部 CDN。 -->
+<script src="./vendor/aframe.min.js"></script>
+<script src="./vendor/mindar-image-aframe.prod.js"></script>
+<style>
+  /* =========================================================
+     ⚠ body 绝对不能设不透明背景色！
+        MindAR 的摄像头画面 video 元素 z-index 为 -2（垫在最底层），
+        若 body 有不透明背景，按 CSS 层叠规则会把视频完全盖住，
+        导致"黑屏、只见 3D 物体悬浮"。
+        深色底只放在 html 上（它下沉为画布底色，在视频之下）。
+     ========================================================= */
+  html { background:#0a0806; }
+  html,body { margin:0; width:100%; height:100%; overflow:hidden;
+    font-family:"PingFang SC","Microsoft YaHei","Noto Sans CJK SC",sans-serif;
+    -webkit-tap-highlight-color:transparent; user-select:none; -webkit-user-select:none; touch-action:none; }
+  body { background:transparent; color:#F3E3C0; }
+
+  /* ---------------- 开始界面 ---------------- */
+  #startScreen{position:fixed; inset:0; z-index:60; display:flex; flex-direction:column;
+    align-items:center; justify-content:center; gap:11px;
+    background:radial-gradient(120% 70% at 50% 30%, rgba(120,86,34,.45) 0%, rgba(10,8,6,0) 62%), #0a0806;
+    padding:24px; text-align:center;}
+  #startScreen h1{font-size:36px; letter-spacing:10px; margin:0; color:#F6E7C6; font-weight:600;
+    text-shadow:0 0 34px rgba(226,168,74,.34);}
+  #startScreen .sub{font-size:15px; letter-spacing:3px; color:rgba(232,193,112,.82); margin:0;}
+  #startScreen .en{font-size:11px; letter-spacing:4px; color:rgba(232,193,112,.5); margin:0;}
+  /* 藏毯是竖长形（689×900），不能用方形框压扁 */
+  #startMask{height:min(38vh,210px); width:auto; max-width:min(46vw,180px);
+    object-fit:contain; border-radius:8px; box-shadow:0 18px 50px rgba(0,0,0,.6);
+    border:1px solid rgba(232,193,112,.34);}
+  #startBtn{margin-top:4px; padding:15px 44px; border:1px solid rgba(232,193,112,.78); border-radius:40px;
+    background:linear-gradient(180deg, rgba(60,44,18,.85), rgba(26,19,9,.9)); color:#F3E3C0;
+    font-size:17px; letter-spacing:5px; cursor:pointer;}
+  #startBtn:active{transform:scale(.97);}
+  #startTip{font-size:12.5px; line-height:1.85; color:rgba(232,193,112,.66); max-width:340px;}
+  #startTip b{color:#F0C77E;}
+  #fsHint{font-size:11.5px; line-height:1.7; color:rgba(232,193,112,.44); max-width:330px;}
+
+  /* ---------------- 顶部信息条 ---------------- */
+  #topbar{position:fixed; top:0; left:0; right:0; z-index:30; display:none;
+    align-items:center; gap:7px; padding:calc(env(safe-area-inset-top) + 9px) 11px 9px;
+    background:linear-gradient(180deg, rgba(8,6,4,.82), rgba(8,6,4,0));}
+  #topbar.show{display:flex;}
+  #topTitle{font-size:13.5px; letter-spacing:2.2px; color:#E8C170; flex:1;
+    white-space:nowrap; overflow:hidden; text-overflow:ellipsis;}
+  .chip{padding:5px 10px; border-radius:15px; border:1px solid rgba(232,193,112,.45);
+    background:rgba(14,11,7,.78); color:rgba(243,227,192,.9); font-size:11.5px;
+    letter-spacing:1px; white-space:nowrap;}
+  .chip.off{opacity:.38; text-decoration:line-through;}
+  #resetBtn{border-color:rgba(232,193,112,.82); color:#F0C77E;}
+  /* ---------------- V5：缩放倍率指示 ----------------
+     远距扫描时 AR 会自动放大（autoScale），
+     用户需要知道当前放大到多少倍、手势还能再拉多少，
+     否则会以为「已经拉满了」而放弃。 */
+  #scaleChip{font-variant-numeric:tabular-nums; min-width:52px; text-align:center;
+    opacity:0; transition:opacity .3s ease; pointer-events:none;}
+  #scaleChip.show{opacity:1;}
+  #scaleChip.hot{border-color:rgba(240,199,126,.95); color:#FFE0A8;
+    box-shadow:0 0 14px rgba(240,199,126,.35);}
+
+  /* ---------------- 三层开关 ---------------- */
+  #layerBar{position:fixed; left:0; right:0; z-index:29; display:none; justify-content:center; gap:8px;
+    padding:0 12px calc(env(safe-area-inset-top) + 46px);
+    pointer-events:none;}
+  #layerBar.show{display:flex; pointer-events:auto;}
+
+  /* ---------------- 状态条 ---------------- */
+  #status{position:fixed; left:50%; top:calc(env(safe-area-inset-top) + 52px); transform:translateX(-50%);
+    z-index:31; padding:7px 16px; border-radius:18px; background:rgba(14,11,7,.82);
+    border:1px solid rgba(232,193,112,.35); color:rgba(243,227,192,.92); font-size:12px;
+    letter-spacing:1.6px; white-space:nowrap; display:none; max-width:92vw; overflow:hidden;
+    text-overflow:ellipsis;}
+  #status.show{display:block;}
+  #status b{color:#F0C77E;}
+
+  /* ---------------- 取景框（扫描提示） ---------------- */
+  #reticle{position:fixed; inset:0; z-index:24; display:none; pointer-events:none;}
+  #reticle.show{display:block;}
+  #reticle .box{position:absolute; left:50%; top:46%; transform:translate(-50%,-50%);
+    width:min(82vw,330px); height:min(106vw,432px);}
+  #reticle .box span{position:absolute; width:44px; height:44px; border-color:#F0C77E;
+    border-style:solid; border-width:0; opacity:.95;
+    filter:drop-shadow(0 0 8px rgba(240,199,126,.85)) drop-shadow(0 2px 6px rgba(0,0,0,.7));
+    transition:border-color .25s ease, border-width .25s ease, opacity .25s ease,
+      filter .25s ease;}
+  #reticle .box span.tl{left:0;top:0;border-left-width:4px;border-top-width:4px;}
+  #reticle .box span.tr{right:0;top:0;border-right-width:4px;border-top-width:4px;}
+  #reticle .box span.bl{left:0;bottom:0;border-left-width:4px;border-bottom-width:4px;}
+  #reticle .box span.br{right:0;bottom:0;border-right-width:4px;border-bottom-width:4px;}
+  #reticle .scanline{position:absolute; left:6px; right:6px; height:2px;
+    background:linear-gradient(90deg,transparent,rgba(240,199,126,.9),transparent);
+    animation:vscan 2.4s ease-in-out infinite;}
+  @keyframes vscan{0%,100%{top:6px;}50%{top:calc(100% - 8px);}}
+  /* 识别成功的「咔」一下：对焦框瞬间收紧再弹回 */
+  @keyframes lockSnap{
+    0%{transform:translate(-50%,-50%) scale(1);}
+    35%{transform:translate(-50%,-50%) scale(.90);}
+    100%{transform:translate(-50%,-50%) scale(1);}
+  }
+  /* ⚠ 提示文字改为挂在 #reticle 上（position:absolute 相对 #reticle），
+     不再挂在 .box 下方 —— .box 底部 + (-52px) 会把文字推出手机屏幕。 */
+  #reticle .cap{position:absolute; left:16px; right:16px; top:calc(46% + 232px);
+    text-align:center; font-size:13px; letter-spacing:2.4px; color:rgba(243,227,192,.94);
+    text-shadow:0 2px 12px rgba(0,0,0,.92);}
+  #reticle .cap small{display:block; margin-top:8px; font-size:11.5px; letter-spacing:1.2px;
+    color:rgba(232,193,112,.68);}
+  /* ★ 已锁定态（V2）
+     实测：藏毯在手机竖屏下左右超出屏幕约 40%（识别图 0.761 vs 屏幕 0.462），
+     任何跟随藏毯的 3D 边框都会出屏 → 「识别框」只能做成屏幕空间的固定框。
+     识别前：金色四角 + 扫描线（引导把海报放进来）
+     识别后：四角转绿实心 + 扫描线停止 + 提示文字转绿 + 底部亮出锁定徽章
+     用户由此明确知道：扫描成功，AR 已锚定在这块范围。 */
+  #reticle .box span{transition:border-color .25s ease, border-width .25s ease, opacity .25s ease;}
+  /* 已锁定态：DOM 取景框（含四个绿角）整体淡出 ——
+     这四个角浮在藏毯上很突兀，用户要求删除；
+     「识别成功」的反馈改由底部锁定徽章承担。
+     搜索态的金色四角不受影响，仍是用户对准海报的指引。 */
+  #reticle.locked{opacity:0; transition:opacity .3s ease;}
+  #reticle.locked *{opacity:0 !important;}
+  /* ============================================================
+     内置浏览器警示卡（V4）
+     微信 / QQ / 各类 App 内置浏览器默认不给摄像头权限，
+     用户看到的是「扫码进得去、但扫不出 AR」的死局。
+     这里在页面一加载就识别 UA，把「为什么不行 + 怎么办」直接摊开，
+     不要再等到摄像头失败后才给一句没头没脑的提示。
+     ============================================================ */
+  /* 开始页尚未进入 AR 时，卡片放到底部，避免压住标题与主视觉 */
+  #browserWarn.onStart{top:auto; bottom:calc(env(safe-area-inset-bottom) + 14px);}
+  #browserWarn{position:fixed; left:14px; right:14px; top:calc(env(safe-area-inset-top) + 14px);
+    z-index:70; display:none; padding:14px 16px; border-radius:14px;
+    background:linear-gradient(180deg,rgba(72,32,12,.97),rgba(40,18,6,.97));
+    border:1px solid rgba(240,199,126,.6); box-shadow:0 12px 34px rgba(0,0,0,.6);
+    font-size:13px; line-height:1.75; color:#F3E3C0;}
+  #browserWarn.show{display:block;}
+  #browserWarn h4{margin:0 0 6px; font-size:14.5px; letter-spacing:1.4px; color:#F0C77E;}
+  #browserWarn b{color:#FFD98A;}
+  #browserWarn .bwSteps{margin:7px 0 0; padding-left:18px; color:rgba(243,227,192,.86);}
+  #browserWarn .bwSteps li{margin:3px 0;}
+  #bwClose{position:absolute; right:8px; top:6px; width:26px; height:26px; border-radius:13px;
+    border:1px solid rgba(240,199,126,.45); background:rgba(0,0,0,.3); color:#F0C77E;
+    font-size:16px; line-height:22px; text-align:center; cursor:pointer;}
+  #bwRetry{margin-top:9px; padding:8px 18px; border:1px solid rgba(240,199,126,.75); border-radius:20px;
+    background:rgba(90,52,16,.6); color:#FFE0A8; font-size:12.5px; letter-spacing:2px; cursor:pointer;}
+
+  /* ★ V5：锁定徽章从「藏毯正中」移到「底部安全区」。
+     原位置 top:calc(46% + 244px) 落在藏毯主体上，绿底胶囊压着画面；
+     改为 fixed 定位到底部（工艺条之上），避开藏毯与所有金点标签。
+     颜色同时由绿改为金色系，与整体藏毯金调统一。 */
+  #lockBadge{position:fixed; left:50%; bottom:calc(env(safe-area-inset-bottom) + 156px);
+    transform:translateX(-50%); z-index:30;
+    padding:9px 20px; border:1.5px solid rgba(240,199,126,.8); border-radius:24px;
+    background:rgba(24,16,6,.88); color:#F0C77E; font-size:12.5px; letter-spacing:2.4px; font-weight:600;
+    white-space:nowrap; opacity:0; transition:opacity .34s ease; pointer-events:none;
+    box-shadow:0 0 18px rgba(240,199,126,.28), 0 8px 26px rgba(0,0,0,.6);}
+  #lockBadge.show{opacity:1;}
+
+  /* ---------------- 兜底摄像头：置于最底层且不铺黑底，绝不遮挡 MindAR 画面 ---------------- */
+  #camFallback{position:fixed; inset:0; width:100%; height:100%; object-fit:cover;
+    z-index:-3; background:transparent; display:none;}
+
+  /* ---------------- 工艺拆解条 ---------------- */
+  #craft{position:fixed; left:0; right:0; bottom:0; z-index:26; display:none;
+    padding:11px 14px calc(env(safe-area-inset-bottom) + 11px);
+    background:linear-gradient(0deg, rgba(8,6,4,.9), rgba(8,6,4,0));}
+  #craft.show{display:block;}
+  #craftTitle{font-size:11px; letter-spacing:2.6px; color:rgba(232,193,112,.74); display:block; margin-bottom:6px;}
+  #craftBar{height:2px; background:rgba(232,193,112,.2); border-radius:2px; overflow:hidden; margin-bottom:7px;}
+  #craftFill{height:100%; width:0%; background:linear-gradient(90deg,#C9A054,#F0C77E); transition:width .6s linear;}
+  #craftSteps{display:flex; gap:5px;}
+  .cstep{flex:1; text-align:center; font-size:10.5px; color:rgba(243,227,192,.44);
+    padding-top:5px; border-top:1px solid rgba(232,193,112,.16);}
+  .cstep.on{color:#F0C77E; border-top-color:#F0C77E;}
+  #craftDesc{margin-top:7px; font-size:11.5px; line-height:1.6; color:rgba(243,227,192,.68);}
+
+  /* ---------------- 知识卡片（点金点弹出） ---------------- */
+  #sheet{position:fixed; left:0; right:0; bottom:0; z-index:40; display:none;
+    padding:16px 16px calc(env(safe-area-inset-bottom) + 16px);
+    background:linear-gradient(0deg, rgba(10,8,6,.98) 55%, rgba(10,8,6,.9));
+    border-top:1px solid rgba(232,193,112,.45);}
+  #sheet.show{display:block;}
+  #sheetHead{display:flex; gap:14px; align-items:flex-start;}
+  #sheetImg{width:118px; height:118px; flex:0 0 118px; border-radius:8px;
+    border:2px solid rgba(196,154,74,.85); object-fit:cover;
+    box-shadow:0 8px 22px rgba(0,0,0,.6);}
+  #sheetTxt{flex:1; min-width:0;}
+  #sheetNo{font-size:11.5px; letter-spacing:3px; color:#C9A054;}
+  #sheetName{font-size:21px; letter-spacing:3px; color:#F3E3C0; margin:4px 0 2px;}
+  #sheetEn{font-size:11px; letter-spacing:2.2px; color:rgba(232,193,112,.55);}
+  #sheetDs{font-size:13.5px; line-height:1.75; color:rgba(243,227,192,.86); margin-top:12px;}
+  #sheetClose{position:absolute; right:12px; top:12px; width:30px; height:30px; border-radius:50%;
+    border:1px solid rgba(232,193,112,.4); background:rgba(20,16,10,.9); color:#E8C170;
+    font-size:16px; line-height:1; cursor:pointer; z-index:2;}
+
+  /* ---------------- 提示 ---------------- */
+  #toast{position:fixed; left:50%; top:30%; transform:translateX(-50%); z-index:45; display:none;
+    padding:11px 18px; border-radius:24px; background:rgba(18,13,7,.94);
+    border:1px solid rgba(232,193,112,.6); color:#F0C77E; font-size:12.5px; letter-spacing:1.6px;
+    white-space:nowrap;}
+  #toast.show{display:block;}
+  #rotateHint{position:fixed; left:50%; bottom:calc(env(safe-area-inset-bottom) + 108px);
+    transform:translateX(-50%); z-index:28; padding:8px 16px; border-radius:18px;
+    background:rgba(14,11,7,.72); border:1px solid rgba(232,193,112,.3);
+    color:rgba(243,227,192,.86); font-size:12px; letter-spacing:1.4px; white-space:nowrap; display:none;}
+  #rotateHint.show{display:block;}
+  #iosTip{position:fixed; left:14px; right:14px; bottom:14px; z-index:46; display:none;
+    padding:12px 14px; border-radius:10px; background:rgba(30,20,10,.95);
+    border:1px solid rgba(232,193,112,.4); font-size:12.5px; line-height:1.8;
+    color:rgba(243,227,192,.9);}
+
+  /* A-Frame 画布：铺满，且不吃掉 DOM 层的点击 */
+  a-scene{position:fixed; inset:0; z-index:1;}
+  a-scene canvas{touch-action:none;}
+</style>
+</head>
+<body>
+
+<div id="startScreen">
+  <h1>藏毯</h1>
+  <p class="sub">可"活"起来的宝瓶团花</p>
+  <p class="en">TIBETAN CARPET · 宝瓶团花 · WEB AR</p>
+  <img id="startMask" src="./rug-clean.png" alt="藏毯" />
+  <button id="startBtn">开 始 体 验</button>
+  <p id="startTip">藏毯是藏族牧民逐水草而居时织就的行囊与居所，一枚宝瓶镇于毯首，一朵团花居于当中。<br>点击开始后<b>请允许使用摄像头</b>，再把镜头对准海报中的藏毯。</p>
+  <p id="fsHint">提示：若顶部仍显示网址，点浏览器「⋯」→「添加到主屏幕」，从主屏打开即可全屏沉浸</p>
+</div>
+
+<div id="browserWarn">
+  <button id="bwClose" aria-label="关闭">×</button>
+  <h4>未获得摄像头权限</h4>
+  <div id="bwText">本页未能取得摄像头画面，因此暂时无法识别海报上的藏毯。</div>
+  <ol class="bwSteps">
+    <li>在系统设置中允许本页面使用<b>摄像头</b></li>
+    <li>若在 App 内置浏览器中打开，请点右上角「<b>⋯</b>」→「<b>在浏览器打开</b>」</li>
+    <li>回到本页点击「开始体验」，对准海报即可看到 AR 效果</li>
+  </ol>
+  <button id="bwRetry">我已开启摄像头 · 重试</button>
+</div>
+
+<div id="topbar">
+  <div id="topTitle">藏毯 · 宝瓶团花</div>
+  <div class="chip" id="musicChip">草原</div>
+  <div class="chip" id="voiceChip">解说</div>
+  <div class="chip" id="scaleChip">1.0×</div>
+  <div class="chip" id="resetBtn">重置</div>
+</div>
+
+<div id="layerBar">
+  <div class="chip" id="layer1Chip">动态</div>
+  <div class="chip" id="layer2Chip">工艺</div>
+  <div class="chip" id="layer3Chip">探索</div>
+</div>
+
+<div id="status">准备中…</div>
+
+<!-- 扫描提示：取景框 + 扫描线 + 引导语 -->
+<div id="reticle">
+  <div class="box">
+    <span class="tl"></span><span class="tr"></span>
+    <span class="bl"></span><span class="br"></span>
+    <div class="scanline"></div>
+  </div>
+  <div class="cap">请将镜头对准<b>海报中的藏毯</b><small>对准后金点会亮起，可点按查看解说</small></div>
+</div>
+
+<div id="craft">
+  <span id="craftTitle">工 艺 拆 解 / CRAFT BREAKDOWN</span>
+  <div id="craftBar"><div id="craftFill"></div></div>
+  <div id="craftSteps"></div>
+  <div id="craftDesc"></div>
+</div>
+
+<div id="sheet">
+  <button id="sheetClose">×</button>
+  <div id="sheetHead">
+    <img id="sheetImg" src="./part-rug-01.jpg" alt="纹样特写" />
+    <div id="sheetTxt">
+      <div id="sheetNo">01</div>
+      <div id="sheetName"></div>
+      <div id="sheetEn"></div>
+    </div>
+  </div>
+  <div id="sheetDs"></div>
+</div>
+
+<div id="lockBadge">✓ 已锁定 · 藏毯已锚定</div>
+<div id="toast"></div>
+<div id="rotateHint">拖动旋转 · 双指缩放（可拉至 6×）· 双击复位</div>
+<video id="camFallback" playsinline muted autoplay></video>
+<div id="iosTip"></div>
+
+<!-- =========================================================
+     A-Frame 3D 场景 —— 严格对齐唐卡 AR V4 的架构：
+       #target (MindAR 识别目标)
+         └ #rig (手势操控层，MindAR 只写 #target 的矩阵，动 #rig 即可旋转)
+             ├ #layer1 视觉动态化：藏毯本体贴图 + 金色光晕 + 曼陀罗旋转
+             ├ #layer2 工艺拆解（由 DOM 底部条呈现）
+             └ #layer3 知识拓展：4 个金色光点热点（可点，弹出实拍特写 + 解说）
+
+     ⚠ 关键：藏毯本体是「透明贴图平面」而非白底照片，
+        因此识别成功后影像常驻可见，不会出现「白块几秒后消失」。
+     ========================================================= -->
+<a-scene
+  mindar-image="imageTargetSrc: ./targets-rug.mind?v=7; autoStart: false; uiLoading: no; uiScanning: no; uiError: no; maxTrack: 1;"
+  color-space="sRGB"
+  renderer="colorManagement: true; physicallyCorrectLights: true; alpha: true; antialias: true; precision: mediump; logarithmicDepthBuffer: false"
+  vr-mode-ui="enabled: false"
+  device-orientation-permission-ui="enabled: false"
+  loading-screen="enabled: false">
+
+  <a-camera position="0 0 0" look-controls="enabled: false">
+    <!-- 光标：让手指点按也能拾取 3D 热点（raycaster 只检测有实体网格的 .hotspot-hit） -->
+    <a-entity cursor="rayOrigin: mouse; fuse: false" raycaster="objects: .hotspot-hit; far: 100"></a-entity>
+  </a-camera>
+
+  <!-- 灯光：暖金主光 + 冷蓝补光 + 环境底光，让藏毯贴图有浮雕感 -->
+  <a-light type="ambient" color="#FFF4E0" intensity="0.9"></a-light>
+  <a-light type="point" color="#FFE2B0" intensity="2.0" position="0.45 0.8 1.2"
+    animation="property: intensity; from: 2.0; to: 2.6; dir: alternate; loop: true; dur: 3600; easing: easeInOutSine">
+  </a-light>
+  <a-light type="point" color="#7D9BFF" intensity="0.75" position="-0.65 -0.4 0.95"></a-light>
+
+  <!-- =========================================================
+     ★ 识别前的「全息展演」藏毯 —— 必须挂在 <a-scene> 根下，
+       不能放进 #target：MindAR 在识别前会把 #target.object3D.visible
+       置为 false，藏在里面的藏毯将完全不可见。
+       识别成功后由 JS 淡出预览层，#target 下的锚定藏毯接管。
+     ========================================================= -->
+  <a-entity id="previewRig" position="0 0 -1.35">
+    <a-plane src="url(./glow-rug.png)" width="1.28" height="1.28" position="0 0.05 -0.03"
+      material="shader: flat; transparent: true; opacity: 0.5; depthWrite: false; blending: additive; side: double"
+      animation="property: opacity; from: 0.3; to: 0.58; dir: alternate; loop: true; dur: 3200; easing: easeInOutSine">
+    </a-plane>
+    <a-plane src="url(./rug-clean.png)" width="0.941" height="1.2549" position="0 0 0"
+      material="shader: standard; transparent: true; opacity: 1; depthWrite: false; side: double; roughness: 0.62; metalness: 0.22">
+    </a-plane>
+    <a-plane src="url(./rug-rim.png)" width="0.941" height="1.2549" position="0 0 0.012"
+      material="shader: flat; transparent: true; opacity: 0.8; depthWrite: false; blending: additive; side: double">
+    </a-plane>
+  </a-entity>
+
+  <a-entity id="target" mindar-image-target="targetIndex: 0">
+    <a-entity id="rig">
+
+      <!-- ============ 第一层 · 视觉动态化 ============ -->
+      <a-entity id="layer1">
+        <!-- 藏毯背后的金色光晕（加色混合，呼吸式明暗） -->
+        <a-plane id="glowPlane" src="url(./glow-rug.png)" width="1.28" height="1.28" position="0 0.05 -0.03"
+          material="shader: flat; transparent: true; opacity: 0.55; depthWrite: false; blending: additive; side: double"
+          animation="property: opacity; from: 0.34; to: 0.62; dir: alternate; loop: true; dur: 3200; easing: easeInOutSine">
+        </a-plane>
+
+        <!-- 曼陀罗金环（缓慢旋转，制造坛城运转的纵深） -->
+        <a-plane id="mandalaPlane" src="url(./mandala-gold-rug.png)" width="1.12" height="1.12" position="0 0.07 -0.02"
+          material="shader: flat; transparent: true; opacity: 0.72; depthWrite: false; blending: additive; side: double"
+          animation="property: rotation; from: 0 0 0; to: 0 0 360; loop: true; dur: 76000; easing: linear">
+        </a-plane>
+
+        <!-- ★ 藏毯本体：透明 PNG 贴图平面。
+             识别图的宽度归一化为 1 个单位；识别图 1000×1314，
+             所以画面范围 x ∈ [-0.5, 0.5]，y ∈ [-0.657, +0.657]。
+             海报金框内的藏毯在识别图中恰好占满整个画面
+             （宽 0.9410、高 1.2549，中心在原点），贴图按此比例铺放
+             → 藏毯与海报实物严丝合缝对齐。
+             （V7 已实测核验：贴图中心 = 识别图中心，四金点与海报
+               印刷金点偏差 ≤ 1 识别图像素，无需调整。） -->
+        <a-plane id="rugPlane" src="url(./rug-clean.png)" width="0.941" height="1.2549" position="0 0 0"
+          material="shader: standard; transparent: true; opacity: 1; depthWrite: false; side: double; roughness: 0.62; metalness: 0.22">
+        </a-plane>
+
+        <!-- 描金轮廓光：沿藏毯剪影边缘的一圈金色柔光带，
+             转动时轮廓像被灯"点亮"（加色混合） -->
+        <a-plane id="rimPlane" src="url(./rug-rim.png)" width="0.941" height="1.2549" position="0 0 0.012"
+          material="shader: flat; transparent: true; opacity: 0.85; depthWrite: false; blending: additive; side: double">
+        </a-plane>
+
+        <!-- ============================================================
+             ★ 识别锁定框（V2 新增）
+               此前识别成功后画面上只剩藏毯本体，没有任何"框"告诉用户
+               「AR 已锁定在这块区域」—— 用户会以为扫描失败。
+               这里用四条金色细边 + 四角加粗角标，在藏毯外围围出一个框：
+                 · 挂在 #rig 下 → 随藏毯一起 3D 旋转、缩放，永远严丝合缝
+                 · z=0.02 略前于毯面，但金点在 z=0.06，不受影响
+                 · 初始 opacity 0，识别成功后由 JS 淡入
+               外沿尺寸：藏毯 0.941 × 1.2549 外扩 0.035 → 1.011 × 1.325
+             ============================================================ -->
+
+      <!-- ============ 第三层 · 知识拓展（4 个金色光点热点） ============
+           坐标来自海报金框内藏毯的真实纹样位置，
+           换算到识别图的 MindAR 局部坐标（+y 朝上）：
+             01 宝瓶纹   (-0.0007,  0.3305)
+             02 团花心   (-0.0007,  0.0251)
+             03 折枝角饰 (-0.1591,  0.3793)
+             04 经纬边饰 (-0.2929,  0.0000) -->
+      <a-entity id="layer3">
+
+        <a-entity class="hotspot" data-key="01" position="-0.0007 0.3305 0.06">
+          <a-circle class="hotspot-hit" data-key="01" radius="0.038"
+            material="shader: flat; transparent: true; opacity: 0.001; depthWrite: false">
+          </a-circle>
+          <a-torus color="#FFD98A" radius="0.015" radius-tubular="0.0018"
+            material="shader: flat; transparent: true; opacity: 0.92"
+            animation="property: scale; from: 1 1 1; to: 1.28 1.28 1.28; dir: alternate; loop: true; dur: 1100; easing: easeInOutSine">
+          </a-torus>
+          <a-circle color="#FFE9B8" radius="0.007"
+            material="shader: flat; transparent: true; opacity: 0.95"
+            animation="property: scale; from: 1.15 1.15 1.15; to: 1 1 1; dir: alternate; loop: true; dur: 1100; easing: easeInOutSine">
+          </a-circle>
+          <a-plane src="url(./label-rug-01.png)" width="0.135" height="0.0466" position="0.100 0.016 0.002"
+            material="shader: flat; transparent: true; depthWrite: false">
+          </a-plane>
+        </a-entity>
+
+        <a-entity class="hotspot" data-key="02" position="-0.0007 0.0251 0.06">
+          <a-circle class="hotspot-hit" data-key="02" radius="0.038"
+            material="shader: flat; transparent: true; opacity: 0.001; depthWrite: false">
+          </a-circle>
+          <a-torus color="#FFD98A" radius="0.015" radius-tubular="0.0018"
+            material="shader: flat; transparent: true; opacity: 0.92"
+            animation="property: scale; from: 1.28 1.28 1.28; to: 1 1 1; dir: alternate; loop: true; dur: 1100; easing: easeInOutSine">
+          </a-torus>
+          <a-circle color="#FFE9B8" radius="0.007"
+            material="shader: flat; transparent: true; opacity: 0.95"
+            animation="property: scale; from: 1 1 1; to: 1.15 1.15 1.15; dir: alternate; loop: true; dur: 1100; easing: easeInOutSine">
+          </a-circle>
+          <a-plane src="url(./label-rug-02.png)" width="0.135" height="0.0466" position="0.100 -0.026 0.002"
+            material="shader: flat; transparent: true; depthWrite: false">
+          </a-plane>
+        </a-entity>
+
+        <a-entity class="hotspot" data-key="03" position="-0.1591 0.3793 0.06">
+          <a-circle class="hotspot-hit" data-key="03" radius="0.038"
+            material="shader: flat; transparent: true; opacity: 0.001; depthWrite: false">
+          </a-circle>
+          <a-torus color="#FFD98A" radius="0.015" radius-tubular="0.0018"
+            material="shader: flat; transparent: true; opacity: 0.92"
+            animation="property: scale; from: 1 1 1; to: 1.28 1.28 1.28; dir: alternate; loop: true; dur: 1100; easing: easeInOutSine">
+          </a-torus>
+          <a-circle color="#FFE9B8" radius="0.007"
+            material="shader: flat; transparent: true; opacity: 0.95"
+            animation="property: scale; from: 1.15 1.15 1.15; to: 1 1 1; dir: alternate; loop: true; dur: 1100; easing: easeInOutSine">
+          </a-circle>
+          <a-plane src="url(./label-rug-03.png)" width="0.145" height="0.0434" position="0.072 -0.020 0.002"
+            material="shader: flat; transparent: true; depthWrite: false">
+          </a-plane>
+        </a-entity>
+
+        <a-entity class="hotspot" data-key="04" position="-0.2929 0.0000 0.06">
+          <a-circle class="hotspot-hit" data-key="04" radius="0.038"
+            material="shader: flat; transparent: true; opacity: 0.001; depthWrite: false">
+          </a-circle>
+          <a-torus color="#FFD98A" radius="0.015" radius-tubular="0.0018"
+            material="shader: flat; transparent: true; opacity: 0.92"
+            animation="property: scale; from: 1.28 1.28 1.28; to: 1 1 1; dir: alternate; loop: true; dur: 1100; easing: easeInOutSine">
+          </a-torus>
+          <a-circle color="#FFE9B8" radius="0.007"
+            material="shader: flat; transparent: true; opacity: 0.95"
+            animation="property: scale; from: 1 1 1; to: 1.15 1.15 1.15; dir: alternate; loop: true; dur: 1100; easing: easeInOutSine">
+          </a-circle>
+          <a-plane src="url(./label-rug-04.png)" width="0.145" height="0.0434" position="0.100 0.014 0.002"
+            material="shader: flat; transparent: true; depthWrite: false">
+          </a-plane>
+        </a-entity>
+
+      </a-entity>
+    </a-entity>
+  </a-entity>
+</a-scene>
+
+<!-- 背景音乐：《如果不曾相见》
+     ⚠ 时长仅 19.5 秒，若直接依赖 <audio loop>，每轮接缝都会出现可闻的"顿一下"。
+        故采用 Web Audio 双源交叉淡化实现真正无缝的循环（见 bgmEngine）。
+        <audio> 元素保留作为兜底：若 Web Audio 解码失败，退回原生 loop 播放。 -->
+<audio id="bgm" src="./bg-music-bugeng-xianjian.m4a" loop preload="auto"></audio>
+<audio id="narr" src="./narration-rug-intro.mp3?v=7" preload="auto"></audio>
+
+<script>
+(function () {
+  "use strict";
+
+  var SPOTS = {
+    "01": { name: "宝瓶纹", en: "TREASURE VAS", img: "./part-rug-01.jpg", audio: "./narration-rug-01.mp3?v=7",
+      ds: "毯首正中，木托宝瓶居于方座之上。宝瓶在藏传佛教中是甘露与智慧之器，置于此，是为镇宅纳福、迎祥辟邪。" },
+    "02": { name: "团花心", en: "MEDALLION CORE", img: "./part-rug-02.jpg", audio: "./narration-rug-02.mp3?v=7",
+      ds: "整幅藏毯的构图核心，橙金地上一朵团花层层绽放，红蓝绿三色小花缀于花心，四瓣如轮喻示圆满。" },
+    "03": { name: "折枝角饰", en: "SCROLL CORNER", img: "./part-rug-03.jpg", audio: "./narration-rug-03.mp3?v=7",
+      ds: "毯角折枝卷草，茎蔓回转、叶瓣翻转，红绿相间；破笔套色勾边，一刀见深浅，全凭织娘腕上功夫。" },
+    "04": { name: "经纬边饰", en: "WEFT BORDER", img: "./part-rug-04.jpg", audio: "./narration-rug-04.mp3?v=7",
+      ds: "外圈边带以连续菱格纹与十字结相间，格内填入石绿与墨黑，线线皆为手工打纬，故能厚实经年。" }
+  };
+
+  var CRAFT = [
+    { n: "选　　毛", d: "取山地藏羊的羊毛，择其洁白柔软者，梳理成团，纺成经线与纬线。" },
+    { n: "染　　色", d: "以植物根叶与矿物研磨成染液，反复浸煮、晾晒、固色，得朱红、石绿与藤黄。" },
+    { n: "架　　经", d: "绷紧经线，依设计稿牵出中心轴线与四边框带，一寸一寸地对齐绷直。" },
+    { n: "打　　纬", d: "以彩线来回穿梭打纬，藏地称“玛吉”，纹样便在经纬交错间一格一格长出来。" },
+    { n: "剪　　绒", d: "覆以毡片剪出轮廓，再行剪绒、修边、锁边，绒面由深浅两色织出深浅不一的立体感。" }
+  ];
+
+  var $ = function (s) { return document.querySelector(s); };
+  var startScreen = $("#startScreen"), startBtn = $("#startBtn"), startMask = $("#startMask");
+  var topbar = $("#topbar"), layerBar = $("#layerBar"), statusEl = $("#status"), reticle = $("#reticle");
+  var lockBadge = $("#lockBadge");
+  var browserWarn = $("#browserWarn"), bwClose = $("#bwClose"), bwRetry = $("#bwRetry");
+  var rotateHint = $("#rotateHint");
+  var musicChip = $("#musicChip"), voiceChip = $("#voiceChip"), resetBtn = $("#resetBtn");
+  var scaleChip = $("#scaleChip");
+  var layer1Chip = $("#layer1Chip"), layer2Chip = $("#layer2Chip"), layer3Chip = $("#layer3Chip");
+  var craft = $("#craft"), craftFill = $("#craftFill"), craftSteps = $("#craftSteps"), craftDesc = $("#craftDesc");
+  var sheet = $("#sheet"), sheetNo = $("#sheetNo"), sheetName = $("#sheetName"),
+      sheetEn = $("#sheetEn"), sheetDs = $("#sheetDs"), sheetClose = $("#sheetClose"),
+      sheetImg = $("#sheetImg");
+  var toast = $("#toast"), iosTip = $("#iosTip");
+  var bgm = $("#bgm"), narr = $("#narr");
+
+  var musicOn = true, voiceOn = true, craftIdx = 0;
+  var rotY = 0, rotX = 0, rotZ = 0, zoom = 1;
+  /* ★ V5：远距自适应基准放大 --------------------------------------------
+     问题：远处扫描时藏毯在画面里占比很小，而手势缩放上限只有 2.4×，
+           即使用户把手指捏到极限也填不满屏幕，体验很差。
+     做法：把「最终缩放」拆成两个因子：
+             最终缩放 = autoScale × zoom
+           · autoScale —— 由「藏毯在屏幕上的实际投影高度」自动算出的基准放大，
+             远则放大、近则回到 1（绝不缩小），保证任何距离下藏毯都够大。
+           · zoom     —— 用户手势缩放，上限从 2.4× 放宽到 **6×**（V5 放宽 2.5 倍），
+             且作用于 autoScale 之上，两者相乘总放大可达 6× 以上。
+     这样远处扫描一识别就自动变大，近处扫描保持物理真实感。 */
+  var autoScale = 1, AUTO_MAX = 6.0, ZOOM_MAX = 6.0, ZOOM_MIN = 0.45;
+  var dragging = false, lastX = 0, lastY = 0;
+  var pinchStartDist = 0, pinchStartZoom = 1, pinchStartAngle = 0, pinchStartRotZ = 0;
+  var spotAudio = new Audio();
+  bgm.volume = 0.5; narr.volume = 1.0; spotAudio.volume = 1.0;
+  var rig = $("#rig");
+  var rigObj = null;
+  var previewRig = $("#previewRig");
+  var previewObj = null;
+  var layer1 = $("#layer1"), layer3 = $("#layer3");
+  var hotspotEls = [];
+  var glowPlane = $("#glowPlane"), rimPlane = $("#rimPlane"), mandalaPlane = $("#mandalaPlane");
+  var rugPlane = $("#rugPlane");
+  var anchored = false;
+
+  /* ---------------- 工具 ---------------- */
+  function setStatus(html) { statusEl.innerHTML = html; statusEl.classList.add("show"); }
+  function showToast(t) {
+    toast.textContent = t; toast.classList.add("show");
+    clearTimeout(showToast._t);
+    showToast._t = setTimeout(function () { toast.classList.remove("show"); }, 2000);
+  }
+
+  /* ==========================================================
+     解说音频互斥控制
+     ---------------------------------------------------------
+     ⚠ V8 的问题：总解说（开场白 18.2s）与部位解说（8~10s）会重叠。
+       根因是两条音轨各自独立播放，没有互斥：
+         ① 开场解说未播完就点金点 → spotAudio 起播，narr 仍在响 → 叠加
+         ② 部位解说未播完就识别成功 → playIntro() 重播开场白 → 叠加
+         ③ 部位解说未播完又点开「解说」开关 → playIntro() → 叠加
+
+       V9 的做法：所有解说都走同一套「先停后播」流程。
+         · narr（总解说）与 spotAudio（部位解说）互斥，
+           任一条起播前先把另一条停掉并归零
+         · 另加：识别成功时若部位解说正在播，不再重播开场白
+           （否则用户的注意力会被拉走）
+         · 知识卡关闭时停掉部位解说
+         · 背景音乐（《如果不曾相见》）不受影响，始终无缝循环
+     ========================================================== */
+  var playToken = 0;   /* 起播令牌：用于丢弃过期的 canplay 起播请求 */
+  function stopNarr() {
+    try { narr.pause(); narr.currentTime = 0; } catch (e) {}
+    syncDuck();
+  }
+  function stopSpot() {
+    /* 让任何「等待 canplay 中」的起播请求作废 */
+    playToken++;
+    try { spotAudio.oncanplay = null; } catch (e) {}
+    try { spotAudio.pause(); } catch (e) {}
+    /* ⚠ 不要再置 src=""：置空会让媒体元素进入无源状态，
+       某些浏览器仍把它算作「在播放」，造成空音轨被误判为重叠。
+       只暂停并归零进度即可。 */
+    try { spotAudio.currentTime = 0; } catch (e) {}
+    /* 空实例（从未赋过 src）无需再动，直接清掉引用，避免留下「幽灵音轨」 */
+    if (!spotAudio.src && !spotAudio.currentSrc) spotAudio = new Audio();
+    syncDuck();
+  }
+  /* 是否有语音正在响（用于背景音乐的 ducking 判定） */
+  function anyVoicePlaying() {
+    try { if (!narr.paused && !narr.ended) return true; } catch (e) {}
+    try {
+      if (spotAudio && spotAudio.src && !spotAudio.paused && !spotAudio.ended) return true;
+    } catch (e) {}
+    return false;
+  }
+  /* 依据「当前是否有语音在响」同步背景音乐的闪避状态 */
+  function syncDuck() { try { setBgmDuck(anyVoicePlaying()); } catch (e) {} }
+
+  /* 播总解说：先停掉部位解说，确保只有一条语音在响 */
+  function playIntro() {
+    if (!voiceOn) return;
+    stopSpot();
+    try { narr.currentTime = 0; narr.play().catch(function () {}); } catch (e) {}
+    setBgmDuck(true);
+  }
+  /* 播部位解说：先停掉总解说，确保只有一条语音在响
+     ⚠ src 刚改完立刻 play() 有竞态：媒体元素尚未 load 完，
+       可能播成上一个音频或被浏览器拒绝（实测日志里 play 时 src 仍是旧的）。
+     这里用「一次性 Audio 实例 + 令牌」重做：
+       · 每次点击新建一个干净的 Audio，避免与上一条的状态纠缠
+       · 令牌保证连点时只有最后一次点击的音频真正响起 */
+  function playSpot(audioSrc) {
+    if (!voiceOn) return;
+    stopNarr();
+    stopSpot();
+    var myToken = ++playToken;
+
+    /* 优先复用预加载实例：缓存已就绪，点金点即可立刻出声 */
+    var a = preloadMap[audioSrc];
+    if (!a) {
+      a = new Audio();
+      a.volume = 1.0;
+      try { a.src = audioSrc; } catch (e) { return; }
+      preloadMap[audioSrc] = a;
+    }
+
+    a.oncanplay = function () {
+      if (myToken !== playToken) { try { a.pause(); } catch (e) {} return; }
+      a.oncanplay = null;
+      a.play().catch(function () {});
+    };
+    a.onerror = function () { /* 音频加载失败：静默跳过，不影响其它功能 */ };
+    /* ⚠ 语音自然播完时也要恢复背景音乐音量 ——
+       否则开场白播完后音乐会一直压在 16% 的低位上。 */
+    a.onended = function () { if (myToken === playToken) syncDuck(); };
+
+    try { a.currentTime = 0; } catch (e) {}
+    if (a.readyState >= 3) {
+      /* 已就绪：canplay 不会再触发，直接播 */
+      a.oncanplay = null;
+      a.play().catch(function () {});
+    } else {
+      a.load();   /* 触发加载，随后由 oncanplay 起播 */
+    }
+    spotAudio = a;   /* 保留引用，便于 stopAllVoice 停掉它 */
+    setBgmDuck(true);
+  }
+  function stopAllVoice() { stopNarr(); stopSpot(); setBgmDuck(false); }
+
+  /* 总解说自然播完 → 恢复背景音乐常音量 */
+  try {
+    narr.addEventListener("ended", function () { syncDuck(); });
+  } catch (e) {}
+
+  /* ==========================================================
+     部位解说预加载
+     ---------------------------------------------------------
+     四段解说各约 50~60KB，若等用户点金点才去下载，
+     首次点击会有 1~2 秒的静默（听起来像"点了没反应"）。
+     页面加载后就静默预取，缓存命中时点击即可立刻出声。
+     ========================================================== */
+  var preloadList = [];
+  var preloadMap = {};      /* src -> 已预载的 Audio 实例 */
+  function preloadVoices() {
+    for (var k in SPOTS) {
+      var s = SPOTS[k];
+      if (!s.audio || preloadMap[s.audio]) continue;
+      try {
+        var p = new Audio();
+        p.preload = "auto";
+        p.src = s.audio;
+        p.load();
+        preloadMap[s.audio] = p;
+        preloadList.push(p);
+      } catch (e) {}
+    }
+  }
+
+  /* ---------------- 知识卡片 + 解说 ---------------- */
+  function onHotspot(no) {
+    var s = SPOTS[no];
+    if (!s) return;
+    sheetNo.textContent = no;
+    sheetName.textContent = s.name;
+    sheetEn.textContent = s.en;
+    sheetDs.textContent = s.ds;
+    if (sheetImg && s.img) {
+      sheetImg.src = s.img;
+      sheetImg.style.display = "block";
+      sheetImg.onerror = function () { this.style.display = "none"; };
+    }
+    sheet.classList.add("show");
+    /* 点金点即播该部位解说 —— 播放前会先停掉总解说，不再重叠 */
+    playSpot(s.audio);
+  }
+  sheetClose.addEventListener("click", function () {
+    sheet.classList.remove("show");
+    stopSpot();
+  });
+
+  /* ---------------- 工艺拆解条 ---------------- */
+  CRAFT.forEach(function (c, i) {
+    var d = document.createElement("div");
+    d.className = "cstep";
+    d.textContent = (i + 1) + " " + c.n.replace(/\s/g, "");
+    craftSteps.appendChild(d);
+  });
+  function setCraft(i) {
+    craftIdx = i;
+    var kids = craftSteps.children;
+    for (var k = 0; k < kids.length; k++) kids[k].className = "cstep" + (k === i ? " on" : "");
+    craftFill.style.width = Math.round((i + 1) / CRAFT.length * 100) + "%";
+    craftDesc.textContent = CRAFT[i].d;
+  }
+  setCraft(0);
+  setInterval(function () { setCraft((craftIdx + 1) % CRAFT.length); }, 3400);
+
+  /* ---------------- 音乐 / 解说 ----------------
+     背景音乐：《东边草原上》19.5 秒短曲。
+     原生 <audio loop> 在这种短曲上每轮接缝都会有可闻的断点，
+     这里用 Web Audio 做「双源交叉淡化」：
+       · 解码整首为 AudioBuffer
+       · 两个 AudioBufferSourceNode 前后交叠播放
+       · 在接缝处用 1.2 秒等功率曲线交叉淡化，听感上完全连续
+     若浏览器不支持 / 解码失败，则自动退回 <audio loop>，功能不受影响。
+  */
+  var BGM_SRC = "./bg-music-bugeng-xianjian.m4a";
+  var XFADE = 1.2;          /* 交叉淡化时长（秒） */
+  /* 曲长超过 45 秒时改用原生 <audio loop>：
+     长曲的循环接缝间隔太久（几乎不可察觉），而 Web Audio 需要把整首
+     解码成 Float32 PCM 驻留内存（137 秒 ≈ 50MB），真机上得不偿失。
+     短曲（如 19 秒）才值得用交叉淡化来消除接缝。 */
+  var BGM_LONG = 45;
+
+  var bgmEngine = {
+    ctx: null, buffer: null, gain: null,
+    nodes: [],              /* 正在播放的 source 节点 */
+    timer: null,
+    ready: false,
+    failed: false,
+    longTrack: false,       /* 长曲：走原生 loop，不解码 */
+    duration: 0
+  };
+
+  function bgmEngineInit() {
+    if (bgmEngine.ready || bgmEngine.failed) return Promise.resolve(bgmEngine.ready);
+    var AC = window.AudioContext || window.webkitAudioContext;
+    if (!AC) { bgmEngine.failed = true; return Promise.resolve(false); }
+    try {
+      bgmEngine.ctx = new AC();
+      bgmEngine.gain = bgmEngine.ctx.createGain();
+      bgmEngine.gain.gain.value = 1;
+      bgmEngine.gain.connect(bgmEngine.ctx.destination);
+    } catch (e) { bgmEngine.failed = true; return Promise.resolve(false); }
+
+    /* 用 fetch + decodeAudioData 拿到整段 PCM，才能做无缝交叠 */
+    /* 先看曲长：长曲走原生 <audio loop>，不做整段解码，省内存 */
+    var probe = document.createElement("audio");
+    probe.preload = "metadata";
+    probe.src = BGM_SRC;
+    return new Promise(function (resolve) {
+      var done = false;
+      function finish(needDecode) { if (done) return; done = true; resolve(needDecode); }
+      probe.onloadedmetadata = function () {
+        var d = probe.duration;
+        if (isFinite(d) && d > BGM_LONG) {
+          bgmEngine.longTrack = true;
+          bgmEngine.duration = d;
+          finish(false);   /* 长曲 → 不启用 Web Audio 引擎，走原生 loop */
+        } else {
+          finish(true);    /* 短曲 → 继续解码，做交叉淡化 */
+        }
+      };
+      probe.onerror = function () { finish(true); };
+      setTimeout(function () { finish(true); }, 3500);
+    }).then(function (needDecode) {
+      if (!needDecode) return false;
+      /* 用 fetch + decodeAudioData 拿到整段 PCM，才能做无缝交叠 */
+      return fetch(BGM_SRC)
+        .then(function (r) { if (!r.ok) throw new Error("http " + r.status); return r.arrayBuffer(); })
+        .then(function (ab) { return bgmEngine.ctx.decodeAudioData(ab); })
+        .then(function (buf) {
+          bgmEngine.buffer = buf;
+          bgmEngine.ready = true;
+          return true;
+        })
+        .catch(function () { bgmEngine.failed = true; return false; });
+    });
+  }
+
+  /* 启动一个 source，在 fadeIn 秒内从 0 淡入 */
+  function bgmSpawn(ctx, buffer, when, fadeIn) {
+    var src = ctx.createBufferSource();
+    src.buffer = buffer;
+    var g = ctx.createGain();
+    g.gain.setValueAtTime(0, when);
+    g.gain.linearRampToValueAtTime(1, when + fadeIn);
+    src.connect(g);
+    g.connect(bgmEngine.gain);
+    src.start(when);
+    src.stop(when + buffer.duration + 0.05);
+    return { src: src, gain: g };
+  }
+
+  /* 启动引擎：先播一个 source，再排程后续的交叠 */
+  function bgmEngineStart() {
+    if (!bgmEngine.ready || !bgmEngine.ctx) return false;
+    try {
+      if (bgmEngine.ctx.state === "suspended") bgmEngine.ctx.resume();
+      bgmEngineStop(true);
+      var ctx = bgmEngine.ctx;
+      var dur = bgmEngine.buffer.duration;
+      var t0 = ctx.currentTime + 0.06;
+      /* 第一个源：完整音量起播（不做淡入，避免开场突兀的静音） */
+      var a = bgmSpawn(ctx, bgmEngine.buffer, t0, 0.001);
+      a.gain.gain.setValueAtTime(1, t0);
+      bgmEngine.nodes.push(a);
+      /* 交叠链：每个源结束前 XFADE 秒启动下一个，两者在此窗口内交叉淡化 */
+      var nextAt = t0 + dur - XFADE;
+      function chain(startAt) {
+        var b = bgmSpawn(ctx, bgmEngine.buffer, startAt, XFADE);
+        bgmEngine.nodes.push(b);
+        /* 旧源在 XFADE 窗口内淡出 */
+        var prev = bgmEngine.nodes[bgmEngine.nodes.length - 2];
+        if (prev) {
+          try {
+            prev.gain.gain.cancelScheduledValues(startAt);
+            prev.gain.gain.setValueAtTime(prev.gain.gain.value, startAt);
+            prev.gain.gain.linearRampToValueAtTime(0, startAt + XFADE);
+          } catch (e) {}
+        }
+        /* 清理早已结束的节点，避免无限堆积 */
+        bgmEngine.nodes = bgmEngine.nodes.filter(function (n) {
+          try { return ctx.currentTime - n.startedAt < dur * 4; } catch (e) { return true; }
+        });
+        var following = startAt + dur - XFADE;
+        bgmEngine.timer = setTimeout(function () { chain(following); },
+          Math.max(60, (following - ctx.currentTime) * 1000));
+      }
+      a.startedAt = t0;
+      bgmEngine.timer = setTimeout(function () { chain(nextAt); },
+        Math.max(60, (nextAt - ctx.currentTime) * 1000));
+      return true;
+    } catch (e) { return false; }
+  }
+
+  function bgmEngineStop(keepCtx) {
+    try { if (bgmEngine.timer) { clearTimeout(bgmEngine.timer); bgmEngine.timer = null; } } catch (e) {}
+    bgmEngine.nodes.forEach(function (n) {
+      try { n.src.stop(); } catch (e) {}
+      try { n.src.disconnect(); } catch (e) {}
+      try { n.gain.disconnect(); } catch (e) {}
+    });
+    bgmEngine.nodes = [];
+    if (!keepCtx) { /* 保留 AudioContext，resume 比重建更快 */ }
+  }
+
+  /* 统一入口：优先 Web Audio 无缝循环，失败则退回原生 loop */
+  function playMusic() {
+    if (!musicOn) return;
+    if (bgmEngine.ready) {
+      if (bgmEngineStart()) return;
+    }
+    try { bgm.play().catch(function () {}); } catch (e) {}
+  }
+
+  function stopMusic() {
+    try { if (bgmEngine.timer) { clearTimeout(bgmEngine.timer); bgmEngine.timer = null; } } catch (e) {}
+    bgmEngineStop();
+    try { bgm.pause(); } catch (e) {}
+  }
+
+  /* 解说响起时把背景音乐压低（闪避 ducking），避免人声盖过旁白 */
+  var bgmDuck = false;
+  function setBgmDuck(on) {
+    if (bgmDuck === on) return;
+    bgmDuck = on;
+    try {
+      if (bgmEngine.ready && bgmEngine.gain && bgmEngine.ctx) {
+        var g = bgmEngine.gain.gain, t = bgmEngine.ctx.currentTime;
+        g.cancelScheduledValues(t);
+        g.setValueAtTime(g.value, t);
+        g.linearRampToValueAtTime(on ? 0.16 : 1, t + 0.45);
+      }
+      /* 原生 loop 路径：直接调 <audio> 的 volume */
+      bgm.volume = on ? 0.10 : 0.55;
+    } catch (e) {}
+  }
+
+  musicChip.addEventListener("click", function () {
+    musicOn = !musicOn; musicChip.classList.toggle("off", !musicOn);
+    if (!musicOn) { stopMusic(); } else { playMusic(); }
+  });
+  voiceChip.addEventListener("click", function () {
+    voiceOn = !voiceOn; voiceChip.classList.toggle("off", !voiceOn);
+    if (!voiceOn) {
+      /* 关闭解说：两条语音都要停 */
+      stopAllVoice();
+    } else {
+      /* 重新打开：若知识卡正开着，重播该部位解说；
+         否则播总解说（playIntro 内部已保证与部位解说互斥） */
+      var no = sheet.classList.contains("show") ? sheetNo.textContent : null;
+      if (no && SPOTS[no]) playSpot(SPOTS[no].audio);
+      else playIntro();
+    }
+  });
+
+  /* ==========================================================
+     内置浏览器检测（V6 改为「先试后报」）
+     ---------------------------------------------------------
+     ★ V4 的做法（已废弃）：页面一加载就按 UA 判定，
+       只要命中微信/QQ/抖音等 UA 就直接弹出
+       「该类浏览器屏蔽了摄像头权限，请切换到系统浏览器」卡片。
+
+     ★ V4 的问题（用户实测反馈「扫二维码进不去，必须用浏览器打开」）：
+       ① **预判等于断言** —— 一旦命中 UA 就认定「一定没有摄像头权限」，
+          但鸿蒙 NEXT 的微信 ArkWeb 实际是**可能给摄像头权限**的。
+          实测对照实验证明：即使 getUserMedia 完全成功，
+          藏毯页照样弹这张卡 —— 用户被一张「你不行」的提示挡在门外。
+       ② 卡片是 z-index:70 的浮层，压在开始页上方，
+          用户第一眼看到的是「此路不通」，根本不会去试「开始体验」。
+       ③ 面具 AR 没有这段逻辑，反而能正常进入 → 用户感知「两个海报行为不一致」。
+
+     ★ V6 的做法：与面具 AR 对齐 —— **不预判，只在真实失败时提示**。
+       ① 页面加载不弹任何卡片，先让用户点「开始体验」；
+       ② 点击后真实调用 getUserMedia：
+          · 成功 → 正常进入 AR（微信里能用就能用）
+          · 失败 → 此时才弹卡片，且按实际原因区分文案；
+       ③ 卡片文案不再断言「屏蔽了摄像头」，
+          改为「未获得摄像头权限」+ 分场景给出可执行的下一步。
+     ========================================================== */
+  var UA = navigator.userAgent || "";
+  function detectEmbeddedBrowser() {
+    var ua = UA.toLowerCase();
+    /* 微信 / QQ / 微博 / 支付宝 / 抖音 / 小红书 / Facebook 等 */
+    var rules = [
+      [/micromessenger/, "微信内置浏览器"],
+      [/qq\//, "QQ 内置浏览器"],
+      [/weibo/, "微博内置浏览器"],
+      [/alipayclient/, "支付宝内置浏览器"],
+      [/douyin/, "抖音内置浏览器"],
+      [/bytedancewebview/, "字节内置浏览器"],
+      [/baiduboxapp/, "百度 App 内置浏览器"],
+      [/quark/, "夸克内置浏览器"],
+      [/ucbrowser|ubrowser/, "UC 内置浏览器"],
+      [/heytapbrowser|oppo/, "OPPO 浏览器"],
+      [/mqqbrowser/, "QQ 浏览器内置模式"],
+      [/fban|fbav|instagram/, "App 内置浏览器"],
+      [/wxwork/, "企业微信内置浏览器"]
+    ];
+    for (var i = 0; i < rules.length; i++) {
+      if (rules[i][0].test(ua)) return rules[i][1];
+    }
+    /* 通用特征：无 vendor 且带wv（WebView）标记 */
+    if (/; wv\)/.test(ua) || /version\/[\d.]+ wv/.test(ua)) return "应用内置浏览器";
+    return null;
+  }
+
+  /* V6：失败提示卡 —— 不再断言「屏蔽了摄像头」，只说「未获得权限」 */
+  function showBrowserWarn(name, extra) {
+    try {
+      if (!browserWarn) return;
+      var txt = $("#bwText");
+      if (txt) {
+        txt.innerHTML = (name ? "检测到您正在使用<b>" + name + "</b>打开本页，" : "当前浏览器") +
+          "本页未取得摄像头画面，因此暂时无法识别海报上的藏毯。<br>" +
+          (extra || "请按下方步骤开启摄像头权限后重试。");
+      }
+      browserWarn.classList.add("show");
+      /* 顶栏让位，避免与警示卡重叠 */
+      try { topbar.classList.remove("show"); } catch (e) {}
+    } catch (e) {}
+  }
+
+  function hideBrowserWarn() {
+    try { if (browserWarn) browserWarn.classList.remove("show"); } catch (e) {}
+  }
+
+  /* ★ V6：不再在加载时按 UA 预判弹卡。
+     摄像头到底能不能用，只有真试过才知道 —— 鸿蒙 NEXT 的微信 ArkWeb
+     是可能给权限的，预判反而把能用的场景判成了不能用。
+     这里保留一个「静默探测」：不打扰用户、不阻断流程，
+     只在点「开始体验」失败时，由 camFailed() 统一接管提示。 */
+
+  /* ★ V6：加载时不再按 UA 预判弹卡（详见上方注释）。
+     改为在开始页给一条「温和提示」——不阻断、不断言，
+     只告诉用户「如果点开始后没反应，可点这里换浏览器」，
+     把选择权交给用户，而不是替他判定「你用不了」。 */
+  (function gentleHintOnStart() {
+    var name = detectEmbeddedBrowser();
+    if (!name) return;
+    try {
+      var tip = $("#startTip");
+      if (tip) {
+        tip.innerHTML = "藏毯是藏族牧民逐水草而居时织就的行囊与居所，一枚宝瓶镇于毯首，一朵团花居于当中。<br>" +
+          "<span style='color:rgba(232,193,112,.5)'>若点击「开始体验」后没有反应，" +
+          "请点右上角「⋯」→「在浏览器打开」再试。</span>";
+      }
+    } catch (e) {}
+  })();
+
+  if (bwClose) bwClose.addEventListener("click", function () { hideBrowserWarn(); });
+  if (bwRetry) bwRetry.addEventListener("click", function () {
+    hideBrowserWarn();
+    /* 重新尝试启动摄像头 */
+    try { startBtn.click(); } catch (e) {}
+  });
+
+  /* ==========================================================
+     识别锁定框（V2）
+     ---------------------------------------------------------
+     此前识别成功后画面上只剩藏毯本体，没有任何"框"标示
+     「AR 已锁定在这块区域」—— 用户会以为扫描失败。
+     这里用一条 3D 金色边框（挂在 #rig 下，随藏毯一起旋转）
+     明确告诉用户：识别成功，且范围就是这么大。
+     ========================================================== */
+  function showLockFrame(on) {
+    /* V2：3D 边框因藏毯超屏而无效，识别框改由 DOM 固定框承担。
+       这里保留函数签名，只做一次轻微的「咔」提示动画。 */
+    try {
+      var box = reticle && reticle.querySelector(".box");
+      if (!box) return;
+      if (on) {
+        box.style.animation = "lockSnap .42s cubic-bezier(.2,1.4,.4,1)";
+        setTimeout(function () { try { box.style.animation = ""; } catch (e) {} }, 460);
+      }
+    } catch (e) {}
+  }
+
+  function setReticleState(state) {
+    /* state: "search" 搜索中 | "locked" 已锁定 | "off" 隐藏 */
+    try {
+      if (!reticle) return;
+      reticle.classList.toggle("show", state !== "off");
+      reticle.classList.toggle("locked", state === "locked");
+      if (lockBadge) lockBadge.classList.toggle("show", state === "locked");
+      /* 锁定后 DOM 取景框（含四个绿角）整体淡出，只留底部锁定徽章 */
+      if (reticle) {
+        try { reticle.style.opacity = (state === "locked") ? "0" : ""; } catch (e) {}
+      }
+    } catch (e) {}
+  }
+
+  /* ==========================================================
+     手势操控：作用对象是 #rig（#target 的子节点）
+     因为 MindAR 每帧覆盖 #target 的矩阵，
+     直接改 #target 的 rotation/scale 会被冲掉。
+     · 单指拖动 → 绕 Y 轴旋转 + 绕 X 轴俯仰
+     · 双指捏合 → 等比缩放（0.45× ~ 6×，V5 由 2.4× 放宽）
+     · 双指旋转 → 绕 Z 轴自转
+     · 双击      → 复位
+     ========================================================== */
+
+  /* --------------------------------------------------------------
+     ★ V5 · 屏幕占比测量（基准态 · 与距离一一对应）
+     --------------------------------------------------------------
+     藏毯是竖长形（0.941 × 1.2549 世界单位），而手机竖屏更窄。
+     想知道「藏毯在 1:1 真实比例、正对镜头时占屏幕多高」，
+     做法是把藏毯平面的四个角投影到屏幕坐标，取像素包围盒。
+
+     ⚠ 两个关键点：
+     1) 必须排除当前缩放的影响。若直接用当前（已放大）状态去测，
+        测得占比会随放大而变大，再拿它反推需要的倍数 → 正反馈 →
+        画面持续膨胀直至失控。故测量前临时把 #rig 的 scale 归 1。
+     2) 必须排除当前旋转的影响。若按旋转后的姿态测，用户把藏毯
+        转到侧面对时投影骤缩 → 系统判定「太小」→ 猛放大 → 藏毯
+        撑爆屏幕。故测量前临时把 #rig 的 rotation 归零。
+
+     两次临时改写都在同一同步块内完成并立即还原，
+     浏览器不会在中间渲染 → 不会闪烁。
+     -------------------------------------------------------------- */
+  function measureRugBaseRatio() {
+    var keepScale = 1, keepRotX = 0, keepRotY = 0, keepRotZ = 0, patched = false;
+    var sceneObj = (scene && scene.object3D) ? scene.object3D : null;
+    try {
+      if (!rugPlane || !rugPlane.object3D || !window.THREE) return null;
+      if (!rigObj) return null;
+      var camEl = document.querySelector("a-camera");
+      if (!camEl || !camEl.getObject3D) return null;
+      var camera = camEl.getObject3D("camera");
+      if (!camera) return null;
+      var mesh = rugPlane.getObject3D("mesh");
+      if (!mesh || !mesh.geometry) return null;
+
+      /* 暂存当前变换 → 归位（scale=1, rotation=0）→ 刷新矩阵 */
+      keepScale = rigObj.scale.x;
+      keepRotX = rigObj.rotation.x; keepRotY = rigObj.rotation.y; keepRotZ = rigObj.rotation.z;
+      rigObj.scale.set(1, 1, 1);
+      rigObj.rotation.set(0, 0, 0);
+      patched = true;
+      if (sceneObj) sceneObj.updateMatrixWorld(true);
+
+      var geo = mesh.geometry;
+      if (!geo.boundingBox) geo.computeBoundingBox();
+      var bb = geo.boundingBox;
+      var pts = [
+        new THREE.Vector3(bb.min.x, bb.min.y, 0),
+        new THREE.Vector3(bb.max.x, bb.min.y, 0),
+        new THREE.Vector3(bb.max.x, bb.max.y, 0),
+        new THREE.Vector3(bb.min.x, bb.max.y, 0)
+      ];
+      var minY = Infinity, maxY = -Infinity, minX = Infinity, maxX = -Infinity;
+      var v = new THREE.Vector3();
+      for (var i = 0; i < pts.length; i++) {
+        v.copy(pts[i]);
+        mesh.localToWorld(v);
+        v.project(camera);
+        var sx = (v.x * 0.5 + 0.5) * window.innerWidth;
+        var sy = (-v.y * 0.5 + 0.5) * window.innerHeight;
+        if (!isFinite(sx) || !isFinite(sy)) return null;
+        if (sy < minY) minY = sy;
+        if (sy > maxY) maxY = sy;
+        if (sx < minX) minX = sx;
+        if (sx > maxX) maxX = sx;
+      }
+
+      var hh = maxY - minY, ww = maxX - minX;
+      if (!isFinite(hh) || !isFinite(ww) || hh <= 0 || ww <= 0) return null;
+      return {
+        h: hh / window.innerHeight,     /* 1:1 时的屏幕高度占比 */
+        w: ww / window.innerWidth       /* 1:1 时的屏幕宽度占比 */
+      };
+    } catch (e) {
+      return null;
+    } finally {
+      /* 无论正常返回还是抛错，都必须还原，否则藏毯会跳回原尺寸 */
+      if (patched && rigObj) {
+        rigObj.scale.set(keepScale, keepScale, keepScale);
+        rigObj.rotation.set(keepRotX, keepRotY, keepRotZ);
+        if (sceneObj) sceneObj.updateMatrixWorld(true);
+      }
+    }
+  }
+
+  /* --------------------------------------------------------------
+     ★ V5 · 远距自适应基准放大
+     --------------------------------------------------------------
+     目标：让藏毯在屏幕上占据一个「看得清」的大小。
+       · 高度占比 < 62%  → 按比例放大到 62%
+       · 宽度占比 > 92%  → 按比例缩小回 92%（藏毯是竖长形，
+         放太大时宽度会先顶出屏幕，热点 03/04 会点不到）
+       · 两者取较小值，保证热点始终在屏内可点
+     上限 AUTO_MAX = 6，防止极端角度算出离谱数值把藏毯撑爆屏幕。
+     -------------------------------------------------------------- */
+  var TARGET_FILL_H = 0.62, TARGET_FILL_W = 0.92;
+  function computeAutoScale() {
+    var m = measureRugBaseRatio();
+    if (!m) return 1;
+    var sH = TARGET_FILL_H / (m.h || 1);
+    var sW = TARGET_FILL_W / (m.w || 1);
+    var s = Math.min(sH, sW);
+    if (!isFinite(s) || s <= 0) return 1;
+    /* 只放大不缩小：近处扫描保持 1:1 真实感 */
+    if (s < 1) s = 1;
+    return Math.max(1, Math.min(AUTO_MAX, s));
+  }
+
+  function applyRig() {
+    /* 数值防护：任何 NaN / Infinity 都会让 3D 变换彻底失效（藏毯直接消失），
+       这里在写入前统一拦截，异常时回落到上一次的有效姿态。 */
+    if (!isFinite(rotX)) rotX = 0;
+    if (!isFinite(rotY)) rotY = 0;
+    if (!isFinite(rotZ)) rotZ = 0;
+    if (!isFinite(zoom) || zoom <= 0) zoom = 1;
+    if (!isFinite(autoScale) || autoScale <= 0) autoScale = 1;
+    rotX = Math.max(-75, Math.min(75, rotX));
+    zoom = Math.max(ZOOM_MIN, Math.min(ZOOM_MAX, zoom));
+    autoScale = Math.max(1, Math.min(AUTO_MAX, autoScale));
+    var total = autoScale * zoom;          /* ★ V5：最终缩放 = 自动基准 × 手势缩放 */
+    if (!isFinite(total) || total <= 0) total = 1;
+    var rad = Math.PI / 180;
+    if (rigObj) {
+      rigObj.rotation.set(rotX * rad, rotY * rad, rotZ * rad);
+      rigObj.scale.set(total, total, total);
+    }
+    if (previewObj) {
+      previewObj.rotation.set(rotX * rad, rotY * rad, rotZ * rad);
+      /* 预览层不受距离自适应影响（它是固定在镜头前的全息影像），
+         但也要吃手势缩放，否则识别前后手感不一致 */
+      previewObj.scale.set(zoom, zoom, zoom);
+    }
+    updateScaleChip(total);
+  }
+
+  /* ★ V5：缩放倍率指示器
+     显示「当前实际放大倍数」，并标出还能继续拉大的空间。 */
+  var scaleChipTimer = null;
+  function updateScaleChip(total) {
+    try {
+      if (!scaleChip) return;
+      var v = isFinite(total) && total > 0 ? total : 1;
+      scaleChip.textContent = (v >= 10 ? v.toFixed(0) : v.toFixed(1)) + "×";
+      /* 接近上限时高亮，提示「快到顶了 / 到底了」 */
+      var nearMax = v >= ZOOM_MAX * 0.92;
+      scaleChip.classList.toggle("hot", nearMax);
+      scaleChip.classList.add("show");
+      clearTimeout(scaleChipTimer);
+      scaleChipTimer = setTimeout(function () {
+        try { scaleChip.classList.remove("show"); } catch (e) {}
+      }, 2600);
+    } catch (e) {}
+  }
+  function resetRig() {
+    rotX = rotY = rotZ = 0; zoom = 1;
+    /* 重置后重新按当前距离算一次自动基准：
+       远距离扫描时「重置」应当回到「自动适配后的合适大小」，而不是缩回远处的小点 */
+    autoScale = computeAutoScale();
+    applyRig();
+    /* 重置 = 用户主动交还控制权 → 恢复距离自动跟随 */
+    autoAdapt = true;
+    if (anchored) startAutoAdapt();
+    showToast("视角已重置");
+  }
+  resetBtn.addEventListener("click", resetRig);
+
+  function touchDist(t) { return Math.hypot(t[0].clientX - t[1].clientX, t[0].clientY - t[1].clientY); }
+  function touchAngle(t) { return Math.atan2(t[1].clientY - t[0].clientY, t[1].clientX - t[0].clientX) * 180 / Math.PI; }
+
+  /* ==========================================================
+     手势操控 · 统一走 Pointer Events
+     ---------------------------------------------------------
+     ⚠ V7 的「松手即弹回」根因（已实测复现）：
+        移动端一次拖动的真实事件顺序是
+          pointerdown → touchstart → mousedown → pointermove/touchmove* →
+          pointerup → touchend → mouseup
+        浏览器在 touch 之后还会「合成」一套 mouse 事件。
+        旧代码 touch / mouse 双轨并行，于是：
+          · touchend 先把 lastTapTime 设为 now
+          · 紧接着合成的 mouseup 到达，
+            `now - lastTapTime < 320` 恰好成立 → 误判为双击 → resetRig()
+          · rotX/rotY/rotZ 清零、zoom 归 1 → 画面弹回原形
+        实测：拖动中 rotY=90°，松手后 rotY=0°。
+
+     V8 的做法：
+        ① 只用 pointer* 事件（pointer 天然覆盖触摸与鼠标，不会有合成重复）
+        ② 「手势结束」与「双击复位」彻底解耦：
+           手势结束只做收尾（dragging=false），**绝不修改任何姿态参数**
+           只有真正的双击（两次独立 pointerdown，间隔 <320ms 且都没移动）
+           才调用 resetRig()
+        ③ 所有指针（含多指）统一记录在 pointers 表里，
+           捏合缩放用两点距离比，抬手后 zoom 保持不变
+     ========================================================== */
+  var pointers = {};        // pointerId -> {x, y, seq}
+  var pointerSeq = 0;       // 按下顺序计数器
+  var gestureMoved = false; // 本次手势是否发生过位移
+  var gestureStartX = 0, gestureStartY = 0;
+  var lastTapTime = 0;      // 上一次「无位移点按」的时间戳（双击复位判定用）
+  var lastTapX = 0, lastTapY = 0;  // 上一次点按的位置（双击需位置相近）
+
+  function ptsCount() { return Object.keys(pointers).length; }
+  /* ⚠ 必须按「按下顺序」返回，否则 for...in 的键序不保证稳定，
+     会让 touchDist / touchAngle 在两次调用间算出不同的两点配对，
+     捏合缩放就会时大时小甚至完全不动。 */
+  function ptList() {
+    var out = [];
+    for (var id in pointers) out.push(pointers[id]);
+    out.sort(function (a, b) { return a.seq - b.seq; });
+    return out;
+  }
+  function uiBlocked(e) {
+    return !!(e.target && e.target.closest &&
+      e.target.closest("#topbar,#layerBar,#sheet,#craft,#startScreen"));
+  }
+
+  var gestureSurface = document.body;
+
+  gestureSurface.addEventListener("pointerdown", function (e) {
+    /* ⚠ 指针登记必须在 uiBlocked 判断「之前」：
+         若第一次单击命中金点弹出了知识卡，第二次单击会落在知识卡上
+         而被 uiBlocked 拦下 → 该指针没进 pointers 表 → pointerup 直接 return
+         → 双击判定根本没执行 → 双击复位失灵。
+       所以：无论点在哪儿都登记指针，uiBlocked 只决定「要不要启动旋转/缩放」。 */
+    pointers[e.pointerId] = { clientX: e.clientX, clientY: e.clientY, seq: pointerSeq++ };
+
+    if (uiBlocked(e)) {
+      /* 点在 UI 控件上：不启动手势，但仍参与双击判定 */
+      gestureMoved = false;
+      return;
+    }
+
+    if (ptsCount() === 1) {
+      /* 单指：开始旋转 */
+      dragging = true;
+      gestureMoved = false;
+      gestureStartX = e.clientX; gestureStartY = e.clientY;
+      lastX = e.clientX; lastY = e.clientY;
+    } else if (ptsCount() === 2) {
+      /* 双指：开始捏合缩放 + 旋转 */
+      dragging = false;
+      var t = ptList();
+      pinchStartDist = touchDist(t);
+      pinchStartZoom = zoom;
+      pinchStartAngle = touchAngle(t);
+      pinchStartRotZ = rotZ;
+      gestureMoved = true;   /* 多指手势一律不算点按 */
+    } else if (ptsCount() > 2) {
+      /* 三指及以上：忽略，只用前两指 */
+      gestureMoved = true;
+    }
+    try { rotateHint.classList.remove("show"); } catch (err) {}
+  }, { passive: true });
+
+  gestureSurface.addEventListener("pointermove", function (e) {
+    if (!pointers[e.pointerId]) return;
+    pointers[e.pointerId].clientX = e.clientX;
+    pointers[e.pointerId].clientY = e.clientY;
+
+    if (ptsCount() === 1 && dragging) {
+      var dx = e.clientX - lastX, dy = e.clientY - lastY;
+      lastX = e.clientX; lastY = e.clientY;
+      if (Math.abs(e.clientX - gestureStartX) + Math.abs(e.clientY - gestureStartY) > 4) {
+        gestureMoved = true;
+      }
+      rotY += dx * 0.45;
+      rotX = Math.max(-75, Math.min(75, rotX - dy * 0.35));
+      applyRig();
+    } else if (ptsCount() >= 2) {
+      var t = ptList();
+      var d = touchDist(t);
+      if (pinchStartDist > 0 && isFinite(d) && isFinite(pinchStartDist)) {
+        /* ★ V5：用户手动缩放 → 关闭距离自动跟随，
+           否则系统会在下一轮把用户的放大选择覆盖回去。 */
+        autoAdapt = false;
+        zoom = Math.max(ZOOM_MIN, Math.min(ZOOM_MAX, pinchStartZoom * (d / pinchStartDist)));
+      }
+      var ang = touchAngle(t);
+      if (isFinite(ang) && isFinite(pinchStartAngle)) {
+        rotZ = pinchStartRotZ + (ang - pinchStartAngle);
+      }
+      applyRig();
+    }
+  }, { passive: true });
+
+  /* 指针抬起：只收尾，不动姿态 —— 旋转与缩放原地保持 */
+  function onPointerEnd(e) {
+    if (!pointers[e.pointerId]) return;
+    delete pointers[e.pointerId];
+
+    if (ptsCount() === 0) {
+      /* 全部手指离开：本次手势结束
+         ⚠ 这里只做状态收尾，绝不触碰 rotX/rotY/rotZ/zoom */
+      if (!gestureMoved) {
+        /* 无位移的单击：判定是否构成双击 */
+        var now = Date.now();
+        /* 双击要求：时间间隔 <400ms，且两次点按位置相近（相距 <60px），
+           避免「连点两个不同金点」被误判为双击复位。
+           阈值取 800ms：实测 A-Frame 渲染循环会占满主线程、把定时器推迟，
+           脚本里写 setTimeout(150) 的双击，实测两次 pointerdown 的真实间隔
+           竟是 401ms（勉强过）与 615ms（不过）—— 真机上主线程繁忙时同样会这样。
+           故放宽到 800ms；误判由「位置相近 <60px」兜底
+           （连点两个不同金点位置差远大于 60px；拖动收尾会清 lastTapTime）。 */
+        var nearEnough = (Math.abs(e.clientX - lastTapX) < 60 &&
+                          Math.abs(e.clientY - lastTapY) < 60);
+        if (lastTapTime && now - lastTapTime < 800 && nearEnough) {
+          /* 第二次无位移点按（位置相近）→ 双击复位 */
+          lastTapTime = 0;
+          resetRig();
+        } else {
+          /* 第一次点按（或与上次离得太远）：记下时间戳与位置 */
+          lastTapTime = now;
+          lastTapX = e.clientX; lastTapY = e.clientY;
+          /* 单击命中热点则打开知识卡 */
+          var hit = nearestHotspot(e.clientX, e.clientY, 70);
+          if (hit) onHotspot(hit.getAttribute("data-key"));
+        }
+      } else {
+        /* ★ 本次是拖动/缩放（发生过位移），不是点按 ——
+           必须清掉上一次的点按时间戳。
+           否则「拖动 → 立刻双击」时，拖动收尾的那一下 pointerup 会被
+           记成一次点按，紧接着的第一下双击就被误判成「第二击」而提前复位，
+           双击判定整体错位一拍（实测 rot 72° 不复位）。 */
+        lastTapTime = 0;
+      }
+      dragging = false;
+      gestureMoved = false;
+      pinchStartDist = 0;
+    } else if (ptsCount() === 1) {
+      /* 从双指变回单指：重新锚定起点，避免跳变 */
+      dragging = true;
+      gestureMoved = true;
+      var only = ptList()[0];
+      lastX = only.clientX; lastY = only.clientY;
+      gestureStartX = only.clientX; gestureStartY = only.clientY;
+      pinchStartDist = 0;
+    }
+  }
+  gestureSurface.addEventListener("pointerup", onPointerEnd, { passive: true });
+  gestureSurface.addEventListener("pointercancel", onPointerEnd, { passive: true });
+
+  /* 桌面端：滚轮缩放 */
+  gestureSurface.addEventListener("wheel", function (e) {
+    e.preventDefault();
+    autoAdapt = false;             /* ★ V5：手动缩放后不再自动跟随 */
+    zoom = Math.max(ZOOM_MIN, Math.min(ZOOM_MAX, zoom * (1 - e.deltaY * 0.0012)));
+    applyRig();
+  }, { passive: false });
+
+  /* ==========================================================
+     热点拾取：① A-Frame 射线命中  ② 屏幕坐标距离兜底
+     （手指点按在移动端比射线更可靠）
+     ========================================================== */
+  function nearestHotspot(clientX, clientY, thresholdPx) {
+    var cam = document.querySelector("a-camera");
+    if (!cam || !cam.getObject3D) return null;
+    var camera = cam.getObject3D("camera");
+    if (!camera || !window.THREE) return null;
+    var best = null, bestD = thresholdPx;
+    var v = new THREE.Vector3();
+    for (var i = 0; i < hotspotEls.length; i++) {
+      var hs = hotspotEls[i];
+      if (!hs.object3D || !hs.object3D.visible) continue;
+      hs.object3D.getWorldPosition(v);
+      v.project(camera);
+      var sx = (v.x * 0.5 + 0.5) * window.innerWidth;
+      var sy = (-v.y * 0.5 + 0.5) * window.innerHeight;
+      var dist = Math.hypot(sx - clientX, sy - clientY);
+      if (dist < bestD) { bestD = dist; best = hs; }
+    }
+    return best;
+  }
+
+  /* 热点拾取已并入上面的 onPointerEnd（避免 pointerup 与 touchend 双轨重复消费 moved） */
+
+  function bindHotspots() {
+    hotspotEls = Array.prototype.slice.call(document.querySelectorAll(".hotspot"));
+    hotspotEls.forEach(function (hs) {
+      hs.addEventListener("click", function () { onHotspot(hs.getAttribute("data-key")); });
+    });
+    /* 藏毯本体平面不参与射线拾取，否则会挡住金点的点击 */
+    var mp = document.querySelector("#rugPlane");
+    if (mp) {
+      mp.addEventListener("loaded", function () {
+        var m = mp.getObject3D("mesh");
+        if (m) m.raycast = function () {};
+      });
+    }
+  }
+
+  /* ---------------- 三层开关 ---------------- */
+  function bindLayerChip(chip, setter) {
+    chip.addEventListener("click", function () {
+      var turningOn = chip.classList.contains("off");
+      chip.classList.toggle("off", !turningOn);
+      setter(turningOn);
+    });
+  }
+  bindLayerChip(layer1Chip, function (v) { if (layer1 && layer1.object3D) layer1.object3D.visible = v; });
+  bindLayerChip(layer2Chip, function (v) { craft.classList.toggle("show", v); });
+  bindLayerChip(layer3Chip, function (v) { if (layer3 && layer3.object3D) layer3.object3D.visible = v; });
+
+  /* ---------------- 场景就绪 ---------------- */
+  var scene = document.querySelector("a-scene");
+  function onSceneReady() {
+    /* 分段初始化：任何一段出错都不影响其余部分
+       （此前 rotateHint 元素缺失导致 classList 抛错，
+         连带 bindHotspots 未执行，热点无法点击 —— 故此处逐段 try） */
+    try { rigObj = rig ? rig.object3D : null; } catch (e) {}
+    try { previewObj = previewRig ? previewRig.object3D : null; } catch (e) {}
+    try { applyRig(); } catch (e) {}
+    try { bindHotspots(); } catch (e) { console.warn("bindHotspots:", e); }
+    try { craft.classList.add("show"); } catch (e) {}
+    try { setStatus("藏毯已浮现 · <b>拖动可 360° 旋转</b>"); } catch (e) {}
+    try { rotateHint.classList.add("show"); } catch (e) {}
+  }
+  if (scene) {
+    scene.addEventListener("loaded", onSceneReady);
+    if (scene.hasLoaded) onSceneReady();
+  }
+  setTimeout(onSceneReady, 1500);
+
+  /* ==========================================================
+     动态光效循环（对齐唐卡 A4 的呼吸节奏）：
+       · 金色光晕缓慢明暗
+       · 描金轮廓光随节奏流动
+       · 曼陀罗持续旋转（由 A-Frame animation 属性驱动）
+     ========================================================== */
+  (function fxLoop() {
+    var t = Date.now() / 1000;
+    if (glowPlane && glowPlane.getAttribute) {
+      try { glowPlane.setAttribute("material", "opacity", (0.40 + 0.16 * Math.sin(t * 1.1)).toFixed(3)); } catch (e) {}
+    }
+    if (rimPlane && rimPlane.getAttribute) {
+      try { rimPlane.setAttribute("material", "opacity", (0.62 + 0.24 * Math.sin(t * 1.4 + 1.1)).toFixed(3)); } catch (e) {}
+    }
+    requestAnimationFrame(fxLoop);
+  })();
+
+  /* ---------------- 启动 ---------------- */
+  startMask.addEventListener("error", function () { startMask.style.display = "none"; });
+
+  /* 页面一加载就预取四段解说（用户还在读开始页时就该下载完） */
+  if (document.readyState === "complete" || document.readyState === "interactive") {
+    setTimeout(preloadVoices, 300);
+  } else {
+    window.addEventListener("DOMContentLoaded", function () { setTimeout(preloadVoices, 300); });
+  }
+
+  startBtn.addEventListener("click", function () {
+    startScreen.style.display = "none";
+    topbar.classList.add("show");
+    layerBar.classList.add("show");
+    try { if (browserWarn) browserWarn.classList.remove("onStart"); } catch (e) {}
+    setReticleState("search");
+    setStatus("正在启动摄像头…");
+
+    /* 静默预取四段解说，点金点时即可立刻出声 */
+    preloadVoices();
+
+    /* 全屏（隐藏地址栏） */
+    var de = document.documentElement;
+    try {
+      if (de.requestFullscreen) de.requestFullscreen().catch(function () {});
+      else if (de.webkitRequestFullscreen) de.webkitRequestFullscreen();
+    } catch (e) {}
+
+    /* 音频解锁（异步，允许失败）
+       ⚠ 解锁用的 play() 与正式播放是两条异步链：
+          若用户在解锁完成前就点了金点，unlock 的 then 回调会把 narr 暂停，
+          从而打断刚起播的部位解说 → 这里加一道「已播过就别再动」的守卫 */
+    /* 背景音乐改由 Web Audio 引擎接管：
+       AudioContext 必须在「用户手势」内创建/恢复，否则 iOS Safari 会保持 suspended。
+       这里在点击处理器的同步栈内先建好 ctx 与 gain（不等待网络），
+       再异步 fetch + decodeAudioData 解码整首 PCM。 */
+    bgm.muted = true; narr.muted = true;
+    var engineReady = bgmEngineInit();
+    /* 若引擎最终就绪，就不再使用 <audio> 元素播放（避免两路音乐重叠） */
+    engineReady.then(function (ok) {
+      if (ok) {
+        try { bgm.pause(); bgm.removeAttribute("src"); } catch (e) {}
+      } else {
+        /* 引擎不可用：退回原生 <audio loop>，仍需解锁 */
+        bgm.play().then(function () { bgm.pause(); bgm.currentTime = 0; bgm.muted = false; })
+          .catch(function () { bgm.muted = false; });
+      }
+    });
+    var narrUnlocked = false;
+    narr.play().then(function () {
+      narrUnlocked = true;
+      narr.pause(); narr.currentTime = 0; narr.muted = false;
+    }).catch(function () { narr.muted = false; });
+    setTimeout(function () {
+      playMusic();
+      /* 若这期间用户已点开某个金点，就不要播开场白，避免与部位解说重叠 */
+      var no = sheet.classList.contains("show") ? sheetNo.textContent : null;
+      if (no && SPOTS[no]) { playSpot(SPOTS[no].audio); return; }
+      playIntro();
+    }, 350);
+
+    /* ============================================================
+       ⚠ iOS 关键：摄像头必须在「用户手势的同步执行栈」内发起，
+          否则 Safari 直接拒绝（表现为「点了没反应 / 一直黑屏」）。
+       MindAR 的 autoStart 会在 renderstart 时自行取流（无手势 → 必被拒），
+       所以本页设为 autoStart:false，改由下面的三步接管：
+         ① 手势内同步 getUserMedia —— 触发权限弹窗、拿到流
+         ② 把 getUserMedia 改写为「返回我们这条流」——
+            MindAR 之后启动时拿到的是同一条流，
+            不会二次弹权限框，也不会二次占用摄像头（iOS 只允许一路流）。
+         ③ 等 MindAR 系统注册完成后再 start()（CDN 慢时也能等到）
+       ============================================================ */
+    var cf = document.getElementById("camFallback");
+    var ourStream = null;
+
+    function patchGetUserMedia() {
+      try {
+        if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) return;
+        if (navigator.mediaDevices.__wbPatched) return;
+        var orig = navigator.mediaDevices.getUserMedia.bind(navigator.mediaDevices);
+        navigator.mediaDevices.getUserMedia = function (constraints) {
+          if (ourStream) return Promise.resolve(ourStream);
+          return orig(constraints);
+        };
+        navigator.mediaDevices.__wbPatched = true;
+      } catch (e) {}
+    }
+
+    function getMindarSys() {
+      var sc = document.querySelector("a-scene");
+      return sc && sc.systems && sc.systems["mindar-image-system"];
+    }
+    function waitMindar(cb, tries) {
+      tries = tries || 0;
+      var sys = getMindarSys();
+      if (sys) { cb(sys); return; }
+      if (tries > 120) { setStatus("AR 模块加载中 · 请稍候再点一次「开始体验」"); return; }
+      setTimeout(function () { waitMindar(cb, tries + 1); }, 100);
+    }
+    function startMindar() {
+      waitMindar(function (sys) {
+        if (!sys || typeof sys.start !== "function") return;
+        if (sys.video) return;                 /* 已启动 */
+        try { sys.start(); } catch (e) {}
+      });
+    }
+
+    if (navigator.mediaDevices && navigator.mediaDevices.getUserMedia) {
+      var gum = null;
+      try {
+        gum = navigator.mediaDevices.getUserMedia({
+          video: { facingMode: { ideal: "environment" } }, audio: false
+        });
+      } catch (e) { gum = null; }
+
+      if (!gum) { camFailed(null); }
+      else {
+        try {
+          navigator.mediaDevices.getUserMedia = function () { return gum; };
+          navigator.mediaDevices.__wbPatched = true;
+        } catch (e) {}
+
+        gum.then(function (st) {
+          ourStream = st;
+          try {
+            cf.srcObject = st;
+            cf.play().then(function () { cf.style.display = "block"; })
+              .catch(function () {});
+          } catch (e) {}
+          setStatus("摄像头已就绪 · 请对准<b>海报中的藏毯</b>");
+        }).catch(function (err) {
+          camFailed(err);
+        });
+
+        startMindar();
+      }
+    } else {
+      camFailed(null);
+    }
+
+    setTimeout(function () {
+      setStatus("请把镜头对准<b>海报中的藏毯</b> · 识别后金点可点按");
+    }, 1400);
+  });
+
+  /* 摄像头启动失败 → 明确提示（V6：只在真失败时触发） */
+  function camFailed(err) {
+    var why = err && err.name ? err.name : "";
+    var embedded = detectEmbeddedBrowser();
+    /* V6：按「内置浏览器 / 普通浏览器」给不同的可执行建议。
+       不再说「该类浏览器屏蔽了摄像头权限」这种断言式结论 ——
+       实测证明鸿蒙 NEXT 的微信 ArkWeb 是可能给权限的，
+       真正的失败原因要以浏览器返回的错误为准（NotAllowedError 等）。 */
+    var advice;
+    if (embedded) {
+      advice = "① 请点右上角「⋯」→<b>「在浏览器打开」</b>，在系统浏览器中体验；<br>" +
+        "② 或在系统设置中允许本页面使用摄像头后重试。";
+    } else {
+      advice = "① 请在系统设置中允许本页面使用摄像头；<br>" +
+        "② 若已允许仍未生效，请用 Safari / Chrome 直接打开本链接；<br>" +
+        "③ 页面须为 https 开头。";
+    }
+    showBrowserWarn(embedded, advice);
+    /* 同时保留底部小条，双保险 */
+    iosTip.style.display = "block";
+    iosTip.innerHTML = "摄像头启动失败" + (why ? "（" + why + "）" : "") +
+      " —— 当前为<b>全息展演模式</b>，藏毯影像、拖动旋转、金点解说与工艺条均可正常使用。<br>" +
+      "若要体验「对准海报锚定实物」：<br>" + advice;
+    setStatus("摄像头不可用 · 当前为<b>全息展演</b>模式 · 拖动可 360° 旋转");
+    showToast("摄像头不可用 · 已切换全息展演");
+  }
+  if (scene) {
+    scene.addEventListener("arError", function () { camFailed(null); });
+  }
+
+  /* ---------------- MindAR 识别回调 ---------------- */
+  var targetEl = $("#target");
+
+  /* --------------------------------------------------------------
+     ★ V5 · 距离自适应跟踪
+     --------------------------------------------------------------
+     用户拿着手机走近走远时，藏毯在屏幕上的物理占比一直在变。
+     这里每隔 320ms 重算一次 autoScale，并把结果「平滑逼近」过去
+     （不做硬切换，否则藏毯会一跳一跳）。
+
+     ⚠ 只在「用户没有手动缩放过」时自动跟随 ——
+        用户手动放大后，系统不该再把他的选择覆盖掉。
+        一旦用户做过缩放手势，autoAdapt 就停止，直到他点「重置」。
+     -------------------------------------------------------------- */
+  var autoAdapt = true;         /* 是否允许系统自动跟随距离 */
+  var autoTimer = null;
+  function startAutoAdapt() {
+    stopAutoAdapt();
+    autoTimer = setInterval(function () {
+      if (!anchored || !autoAdapt) return;
+      var s = computeAutoScale();
+      if (!isFinite(s) || s <= 0) return;
+      /* 平滑逼近：每步最多走 12%，避免突跳 */
+      var cur = autoScale;
+      var next = cur + (s - cur) * 0.12;
+      if (Math.abs(next - cur) < 0.002) next = s;
+      if (Math.abs(next - cur) < 0.004) return;
+      autoScale = next;
+      applyRig();
+    }, 320);
+  }
+  function stopAutoAdapt() {
+    if (autoTimer) { clearInterval(autoTimer); autoTimer = null; }
+  }
+
+  if (targetEl) {
+    targetEl.addEventListener("targetFound", function () {
+      anchored = true;
+      /* 预览层淡出，锚定藏毯接管 —— 影像全程可见，不会消失 */
+      if (previewObj) {
+        previewObj.visible = false;
+        setTimeout(function () { if (previewObj) previewObj.visible = false; }, 350);
+      }
+      /* ★ V5：识别成功后按当前距离算一次基准放大。
+         远处扫描时藏毯在画面里很小 → 这里直接把它放大到「看得清」的大小，
+         用户不用先手动捏合才能看清。 */
+      setTimeout(function () {
+        if (!anchored) return;
+        autoScale = computeAutoScale();
+        applyRig();
+        if (autoScale > 1.25) {
+          showToast("已自动放大 " + autoScale.toFixed(1) + "× · 双指可再拉大");
+        }
+      }, 120);
+      /* ★ V2：识别成功后不再把取景框整个隐藏 ——
+         改为「已锁定」态：四角转绿、中央显示锁定徽章，
+         同时藏毯四周亮起 3D 金色锁定框（随藏毯 3D 旋转）。
+         用户由此明确知道：扫描成功，AR 已锚定在这块范围。 */
+      showLockFrame(true);
+      setReticleState("locked");
+      rotateHint.classList.remove("show");
+      setStatus("已锚定<b>海报中的藏毯</b> · 点金点看解说");
+      showToast("已识别：宝瓶团花藏毯");
+      /* 识别成功时重播开场解说 —— 但若用户正听着某部位的解说，
+         就不打断（否则两条语音会重叠），让部位解说自然播完 */
+      var spotBusy = !spotAudio.paused && !spotAudio.ended;
+      if (voiceOn && !spotBusy) playIntro();
+      /* 开始按距离自动跟随（用户一旦手动缩放即停止） */
+      startAutoAdapt();
+    });
+    targetEl.addEventListener("targetLost", function () {
+      anchored = false;
+      stopAutoAdapt();
+      /* 预览层回归：藏毯重新浮现在镜头前，仍可拖动旋转 */
+      if (previewObj) previewObj.visible = true;
+      showLockFrame(false);
+      setReticleState("search");
+      setStatus("未识别到藏毯 · 拖动可 360° 旋转");
+    });
+  }
+})();
+</script>
+</body>
+</html>
